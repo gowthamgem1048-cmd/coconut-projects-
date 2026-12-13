@@ -1,17 +1,19 @@
-import tkinter as tk
-from tkinter import messagebox, ttk
+from flask import Flask, render_template_string, request, redirect, url_for
 from datetime import datetime
 import os
+import csv
+
+app = Flask(__name__)
 
 FILE_NAME = "finance_tracker.txt"
 
-
-# ---------------- INITIALIZE TEXT FILE ----------------
+# ---------------- FILE INITIALIZATION ----------------
 
 def init_file():
     if not os.path.exists(FILE_NAME):
-        with open(FILE_NAME, "w", encoding="utf-8") as file:
-            file.write("ID|Date|Category|Description|Amount\n")
+        with open(FILE_NAME, "w", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file, delimiter="|")
+            writer.writerow(["ID", "Date", "Category", "Description", "Amount"])
 
 
 # ---------------- READ DATA ----------------
@@ -20,473 +22,888 @@ def read_data():
     init_file()
     transactions = []
 
-    with open(FILE_NAME, "r", encoding="utf-8") as file:
-        lines = file.readlines()[1:]
+    with open(FILE_NAME, "r", encoding="utf-8", newline="") as file:
+        reader = csv.reader(file, delimiter="|")
 
-        for line in lines:
-            parts = line.rstrip("\n").split("|")
+        next(reader, None)
 
-            if len(parts) == 5:
-                transactions.append(parts)
+        for row in reader:
+            if len(row) == 5:
+                try:
+                    transactions.append({
+                        "id": row[0],
+                        "date": row[1],
+                        "category": row[2],
+                        "description": row[3],
+                        "amount": float(row[4])
+                    })
+                except ValueError:
+                    continue
 
     return transactions
+
 
 # ---------------- SAVE DATA ----------------
 
 def save_data(transactions):
-    with open(FILE_NAME, "w", encoding="utf-8") as file:
-        file.write("ID|Date|Category|Description|Amount\n")
+    with open(FILE_NAME, "w", encoding="utf-8", newline="") as file:
+        writer = csv.writer(file, delimiter="|")
+
+        writer.writerow([
+            "ID", "Date", "Category", "Description", "Amount"
+        ])
 
         for row in transactions:
-            file.write("|".join(row) + "\n")
+            writer.writerow([
+                row["id"],
+                row["date"],
+                row["category"],
+                row["description"],
+                row["amount"]
+            ])
+
+
+# ---------------- DASHBOARD ----------------
+
+@app.route("/")
+def home():
+    transactions = read_data()
+
+    total_income = sum(
+        t["amount"] for t in transactions
+        if t["category"] == "Income"
+    )
+
+    total_expense = sum(
+        abs(t["amount"]) for t in transactions
+        if t["category"] == "Expense"
+    )
+
+    balance = total_income - total_expense
+
+    transactions = list(reversed(transactions))
+
+    return render_template_string(
+        HTML,
+        transactions=transactions,
+        total_income=total_income,
+        total_expense=total_expense,
+        balance=balance
+    )
+
 
 # ---------------- ADD TRANSACTION ----------------
 
+@app.route("/add", methods=["POST"])
 def add_transaction():
-    try:
-        raw_amt = float(entry_amount.get())
 
-        if raw_amt <= 0:
-            messagebox.showerror("Error", "Enter a valid amount!")
-            return
+    category = request.form.get("category")
+    description = request.form.get("description", "").strip()
+    amount_text = request.form.get("amount", "").strip()
 
-        cat = combo_category.get()
-        desc = entry_desc.get().strip()
-
-        if cat not in ["Income", "Expense"]:
-            messagebox.showerror("Error", "Select a category!")
-            return
-
-        if not desc:
-            messagebox.showerror("Error", "Enter description!")
-            return
-
-        amt = abs(raw_amt) if cat == "Income" else -abs(raw_amt)
-
-        transactions = read_data()
-
-        new_id = max(
-            [int(row[0]) for row in transactions],
-            default=0
-        ) + 1
-
-        date_str = datetime.now().strftime("%Y-%m-%d")
-
-        transactions.append([
-            str(new_id),
-            date_str,
-            cat,
-            desc.replace("|", "/"),
-            str(amt)
-        ])
-
-        save_data(transactions)
-
-        refresh_data()
-        clear_inputs()
-
-        messagebox.showinfo(
-            "Success",
-            "Transaction added successfully!"
-        )
-
-    except ValueError:
-        messagebox.showerror("Error", "Enter a valid number!")
-
-# ---------------- UPDATE TRANSACTION ----------------
-
-def update_transaction():
-    selected = tree.selection()
-
-    if not selected:
-        messagebox.showwarning("Selection", "Select a record!")
-        return
-
-    transaction_id = str(tree.item(selected[0])["text"])
+    if category not in ["Income", "Expense"] or not description:
+        return redirect(url_for("home"))
 
     try:
-        raw_amt = float(entry_amount.get())
+        amount = float(amount_text)
 
-        if raw_amt <= 0:
-            messagebox.showerror("Error", "Enter a valid amount!")
-            return
-
-        cat = combo_category.get()
-        desc = entry_desc.get().strip()
-
-        if cat not in ["Income", "Expense"]:
-            messagebox.showerror("Error", "Select a category!")
-            return
-
-        if not desc:
-            messagebox.showerror("Error", "Enter description!")
-            return
-
-        amt = abs(raw_amt) if cat == "Income" else -abs(raw_amt)
-
-        transactions = read_data()
-
-        for row in transactions:
-            if row[0] == transaction_id:
-                row[2] = cat
-                row[3] = desc.replace("|", "/")
-                row[4] = str(amt)
-                break
-
-        save_data(transactions)
-
-        refresh_data()
-        clear_inputs()
-
-        messagebox.showinfo(
-            "Success",
-            "Transaction updated successfully!"
-        )
+        if amount <= 0:
+            return redirect(url_for("home"))
 
     except ValueError:
-        messagebox.showerror("Error", "Update failed!")
-
-# ---------------- DELETE TRANSACTION ----------------
-
-def delete_transaction():
-    selected = tree.selection()
-
-    if not selected:
-        messagebox.showwarning("Selection", "Select a record!")
-        return
-
-    transaction_id = str(tree.item(selected[0])["text"])
-
-    confirm = messagebox.askyesno(
-        "Confirm",
-        "Are you sure you want to delete this transaction?"
-    )
-
-    if confirm:
-        transactions = read_data()
-
-        transactions = [
-            row for row in transactions
-            if row[0] != transaction_id
-        ]
-
-        save_data(transactions)
-
-        refresh_data()
-        clear_inputs()
-
-        messagebox.showinfo(
-            "Success",
-            "Transaction deleted successfully!"
-        )
-
-# ---------------- SELECT TRANSACTION ----------------
-
-def on_tree_select(event):
-    selected = tree.selection()
-
-    if selected:
-        item = tree.item(selected[0])
-        values = item["values"]
-
-        entry_amount.delete(0, tk.END)
-        entry_amount.insert(0, abs(float(values[3])))
-
-        combo_category.set(values[1])
-
-        entry_desc.delete(0, tk.END)
-        entry_desc.insert(0, values[2])
-
-# ---------------- CLEAR INPUTS ----------------
-
-def clear_inputs():
-    entry_amount.delete(0, tk.END)
-    entry_desc.delete(0, tk.END)
-
-    combo_category.current(0)
-
-    for item in tree.selection():
-        tree.selection_remove(item)
-
-# ---------------- REFRESH DATA ----------------
-
-def refresh_data():
-    for row in tree.get_children():
-        tree.delete(row)
+        return redirect(url_for("home"))
 
     transactions = read_data()
 
-    total_inc = 0.0
-    total_exp = 0.0
+    new_id = max(
+        [int(t["id"]) for t in transactions if t["id"].isdigit()],
+        default=0
+    ) + 1
 
-    for row in reversed(transactions):
-        tree.insert(
-            "",
-            tk.END,
-            text=row[0],
-            values=(
-                row[1],
-                row[2],
-                row[3],
-                f"{float(row[4]):.2f}"
-            )
-        )
+    if category == "Expense":
+        amount = -abs(amount)
+    else:
+        amount = abs(amount)
 
-        amt = float(row[4])
+    transactions.append({
+        "id": str(new_id),
+        "date": datetime.now().strftime("%Y-%m-%d"),
+        "category": category,
+        "description": description,
+        "amount": amount
+    })
 
-        if amt > 0:
-            total_inc += amt
-        else:
-            total_exp += abs(amt)
+    save_data(transactions)
 
-    balance = total_inc - total_exp
+    return redirect(url_for("home"))
 
-    lbl_inc.config(
-        text=f"Total Income: ₹{total_inc:.2f}"
+
+# ---------------- UPDATE TRANSACTION ----------------
+
+@app.route("/update/<transaction_id>", methods=["POST"])
+def update_transaction(transaction_id):
+
+    category = request.form.get("category")
+    description = request.form.get("description", "").strip()
+    amount_text = request.form.get("amount", "").strip()
+
+    if category not in ["Income", "Expense"] or not description:
+        return redirect(url_for("home"))
+
+    try:
+        amount = float(amount_text)
+
+        if amount <= 0:
+            return redirect(url_for("home"))
+
+    except ValueError:
+        return redirect(url_for("home"))
+
+    if category == "Expense":
+        amount = -abs(amount)
+    else:
+        amount = abs(amount)
+
+    transactions = read_data()
+
+    for t in transactions:
+        if t["id"] == transaction_id:
+            t["category"] = category
+            t["description"] = description
+            t["amount"] = amount
+            break
+
+    save_data(transactions)
+
+    return redirect(url_for("home"))
+
+
+# ---------------- DELETE TRANSACTION ----------------
+
+@app.route("/delete/<transaction_id>", methods=["POST"])
+def delete_transaction(transaction_id):
+
+    transactions = read_data()
+
+    transactions = [
+        t for t in transactions
+        if t["id"] != transaction_id
+    ]
+
+    save_data(transactions)
+
+    return redirect(url_for("home"))
+
+
+# ---------------- WEBSITE DESIGN ----------------
+
+HTML = """
+
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>Finance Manager</title>
+
+<style>
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: Arial, sans-serif;
+    background: #f1f5f9;
+    color: #1e293b;
+}
+
+/* HEADER */
+
+.header {
+    background: #ffffff;
+    padding: 20px 5%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.05);
+}
+
+.logo {
+    font-size: 24px;
+    font-weight: bold;
+    color: #2563eb;
+}
+
+.header p {
+    color: #64748b;
+    font-size: 14px;
+}
+
+/* MAIN CONTAINER */
+
+.container {
+    width: 90%;
+    max-width: 1200px;
+    margin: 30px auto;
+}
+
+/* PAGE TITLE */
+
+.page-title {
+    margin-bottom: 25px;
+}
+
+.page-title h1 {
+    font-size: 28px;
+    margin-bottom: 8px;
+}
+
+.page-title p {
+    color: #64748b;
+}
+
+/* SUMMARY CARDS */
+
+.summary {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 20px;
+    margin-bottom: 30px;
+}
+
+.card {
+    background: white;
+    padding: 25px;
+    border-radius: 12px;
+    box-shadow: 0 3px 12px rgba(0,0,0,0.04);
+}
+
+.card h3 {
+    color: #64748b;
+    font-size: 15px;
+    margin-bottom: 15px;
+}
+
+.card h2 {
+    font-size: 25px;
+}
+
+.income {
+    color: #16a34a;
+}
+
+.expense {
+    color: #dc2626;
+}
+
+.balance {
+    color: #2563eb;
+}
+
+/* CONTENT BOX */
+
+.box {
+    background: white;
+    padding: 25px;
+    border-radius: 12px;
+    margin-bottom: 25px;
+    box-shadow: 0 3px 12px rgba(0,0,0,0.04);
+}
+
+.box h2 {
+    font-size: 20px;
+    margin-bottom: 20px;
+}
+
+/* FORM */
+
+.form-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 18px;
+}
+
+.form-group {
+    display: flex;
+    flex-direction: column;
+}
+
+.form-group label {
+    margin-bottom: 8px;
+    font-weight: bold;
+    font-size: 14px;
+}
+
+input, select {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    font-size: 15px;
+    outline: none;
+}
+
+input:focus, select:focus {
+    border-color: #2563eb;
+}
+
+/* BUTTONS */
+
+.buttons {
+    display: flex;
+    gap: 10px;
+    margin-top: 20px;
+    flex-wrap: wrap;
+}
+
+button {
+    border: none;
+    padding: 11px 20px;
+    border-radius: 7px;
+    cursor: pointer;
+    font-weight: bold;
+    color: white;
+    font-size: 14px;
+}
+
+.add-btn {
+    background: #2563eb;
+}
+
+.update-btn {
+    background: #f59e0b;
+}
+
+.delete-btn {
+    background: #dc2626;
+}
+
+.clear-btn {
+    background: #64748b;
+}
+
+button:hover {
+    opacity: 0.85;
+}
+
+/* TABLE */
+
+.table-container {
+    width: 100%;
+    overflow-x: auto;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 650px;
+}
+
+th, td {
+    padding: 14px;
+    text-align: center;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+th {
+    background: #2563eb;
+    color: white;
+}
+
+tr:hover {
+    background: #f8fafc;
+}
+
+.amount-positive {
+    color: #16a34a;
+    font-weight: bold;
+}
+
+.amount-negative {
+    color: #dc2626;
+    font-weight: bold;
+}
+
+.action-buttons {
+    display: flex;
+    justify-content: center;
+    gap: 5px;
+}
+
+.small-btn {
+    padding: 7px 10px;
+    font-size: 12px;
+}
+
+/* EMPTY MESSAGE */
+
+.empty {
+    text-align: center;
+    padding: 25px;
+    color: #64748b;
+}
+
+/* FOOTER */
+
+.footer {
+    text-align: center;
+    padding: 25px;
+    color: #64748b;
+    font-size: 13px;
+}
+
+/* TABLET */
+
+@media (max-width: 900px) {
+
+    .container {
+        width: 94%;
+    }
+
+    .summary {
+        grid-template-columns: repeat(2, 1fr);
+    }
+
+    .form-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+
+}
+
+/* MOBILE */
+
+@media (max-width: 600px) {
+
+    .header {
+        padding: 16px 5%;
+    }
+
+    .logo {
+        font-size: 20px;
+    }
+
+    .header p {
+        display: none;
+    }
+
+    .container {
+        width: 94%;
+        margin: 20px auto;
+    }
+
+    .page-title h1 {
+        font-size: 23px;
+    }
+
+    .summary {
+        grid-template-columns: 1fr;
+        gap: 12px;
+    }
+
+    .card {
+        padding: 20px;
+    }
+
+    .card h2 {
+        font-size: 22px;
+    }
+
+    .form-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .box {
+        padding: 18px;
+    }
+
+    .buttons {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+    }
+
+    .buttons button {
+        width: 100%;
+    }
+
+}
+
+</style>
+
+</head>
+
+<body>
+
+<!-- HEADER -->
+
+<header class="header">
+
+    <div class="logo">
+        💰 Finance Manager
+    </div>
+
+    <p>Personal Finance Dashboard</p>
+
+</header>
+
+
+<main class="container">
+
+    <!-- TITLE -->
+
+    <section class="page-title">
+
+        <h1>Dashboard</h1>
+
+        <p>Manage your income and expenses easily.</p>
+
+    </section>
+
+
+    <!-- SUMMARY -->
+
+    <section class="summary">
+
+        <div class="card">
+
+            <h3>மொத்த வருமானம் / Total Income</h3>
+
+            <h2 class="income">
+                ₹{{ "%.2f"|format(total_income) }}
+            </h2>
+
+        </div>
+
+
+        <div class="card">
+
+            <h3>மொத்த செலவு / Total Expense</h3>
+
+            <h2 class="expense">
+                ₹{{ "%.2f"|format(total_expense) }}
+            </h2>
+
+        </div>
+
+
+        <div class="card">
+
+            <h3>தற்போதைய இருப்பு / Current Balance</h3>
+
+            <h2 class="balance">
+                ₹{{ "%.2f"|format(balance) }}
+            </h2>
+
+        </div>
+
+    </section>
+
+
+    <!-- TRANSACTION FORM -->
+
+    <section class="box">
+
+        <h2>Transaction Details / பரிவர்த்தனை விவரங்கள்</h2>
+
+        <form id="transactionForm" action="/add" method="POST">
+
+            <div class="form-grid">
+
+                <div class="form-group">
+
+                    <label>பணம் / Amount (₹)</label>
+
+                    <input
+                        type="number"
+                        name="amount"
+                        id="amount"
+                        placeholder="Enter amount"
+                        min="0.01"
+                        step="0.01"
+                        required
+                    >
+
+                </div>
+
+
+                <div class="form-group">
+
+                    <label>வகை / Category</label>
+
+                    <select name="category" id="category" required>
+
+                        <option value="Income">
+                            வரவு (+) / Income
+                        </option>
+
+                        <option value="Expense">
+                            செலவு (-) / Expense
+                        </option>
+
+                    </select>
+
+                </div>
+
+
+                <div class="form-group">
+
+                    <label>விளக்கம் / Description</label>
+
+                    <input
+                        type="text"
+                        name="description"
+                        id="description"
+                        placeholder="Enter description"
+                        required
+                    >
+
+                </div>
+
+            </div>
+
+
+            <div class="buttons">
+
+                <button type="submit" class="add-btn" id="submitBtn">
+                    + ADD
+                </button>
+
+                <button
+                    type="button"
+                    class="update-btn"
+                    onclick="updateTransaction()"
+                >
+                    UPDATE
+                </button>
+
+                <button
+                    type="button"
+                    class="clear-btn"
+                    onclick="clearForm()"
+                >
+                    CLEAR
+                </button>
+
+            </div>
+
+        </form>
+
+    </section>
+
+
+    <!-- TRANSACTION HISTORY -->
+
+    <section class="box">
+
+        <h2>Transaction History / பரிவர்த்தனை வரலாறு</h2>
+
+        <div class="table-container">
+
+            <table>
+
+                <thead>
+
+                    <tr>
+                        <th>ID</th>
+                        <th>தேதி / Date</th>
+                        <th>வகை / Category</th>
+                        <th>விளக்கம் / Description</th>
+                        <th>பணம் / Amount</th>
+                        <th>Action</th>
+                    </tr>
+
+                </thead>
+
+
+                <tbody>
+
+                    {% for t in transactions %}
+
+                    <tr
+                        class="transaction-row"
+                        data-id="{{ t.id }}"
+                        data-amount="{{ t.amount|abs }}"
+                        data-category="{{ t.category }}"
+                        data-description="{{ t.description }}"
+                    >
+
+                        <td>{{ t.id }}</td>
+
+                        <td>{{ t.date }}</td>
+
+                        <td>
+                            {% if t.category == "Income" %}
+                                வரவு (+)
+                            {% else %}
+                                செலவு (-)
+                            {% endif %}
+                        </td>
+
+                        <td>{{ t.description }}</td>
+
+                        <td class="{% if t.amount > 0 %}amount-positive{% else %}amount-negative{% endif %}">
+                            ₹{{ "%.2f"|format(t.amount) }}
+                        </td>
+
+                        <td>
+
+                            <div class="action-buttons">
+
+                                <button
+                                    type="button"
+                                    class="update-btn small-btn"
+                                    onclick="selectTransaction(this)"
+                                >
+                                    Edit
+                                </button>
+
+                                <form
+                                    method="POST"
+                                    action="/delete/{{ t.id }}"
+                                    onsubmit="return confirm('Delete this transaction?')"
+                                >
+
+                                    <button
+                                        type="submit"
+                                        class="delete-btn small-btn"
+                                    >
+                                        Delete
+                                    </button>
+
+                                </form>
+
+                            </div>
+
+                        </td>
+
+                    </tr>
+
+                    {% else %}
+
+                    <tr>
+
+                        <td colspan="6" class="empty">
+                            No transactions found.
+                        </td>
+
+                    </tr>
+
+                    {% endfor %}
+
+                </tbody>
+
+            </table>
+
+        </div>
+
+    </section>
+
+</main>
+
+
+<!-- FOOTER -->
+
+<footer class="footer">
+
+    Finance Manager | Personal Finance Tracker
+
+</footer>
+
+
+<script>
+
+let selectedID = null;
+
+
+// SELECT TRANSACTION
+
+function selectTransaction(button) {
+
+    const row = button.closest("tr");
+
+    selectedID = row.dataset.id;
+
+    document.getElementById("amount").value =
+        row.dataset.amount;
+
+    document.getElementById("category").value =
+        row.dataset.category;
+
+    document.getElementById("description").value =
+        row.dataset.description;
+
+    document.getElementById("submitBtn").innerText = "EDIT MODE";
+
+    document.getElementById("transactionForm").scrollIntoView({
+        behavior: "smooth"
+    });
+
+}
+
+
+// UPDATE TRANSACTION
+
+function updateTransaction() {
+
+    if (!selectedID) {
+
+        alert("Please select a transaction first!");
+
+        return;
+
+    }
+
+    const form = document.getElementById("transactionForm");
+
+    if (!form.reportValidity()) {
+        return;
+    }
+
+    form.action = "/update/" + selectedID;
+
+    form.submit();
+
+}
+
+
+// CLEAR FORM
+
+function clearForm() {
+
+    selectedID = null;
+
+    const form = document.getElementById("transactionForm");
+
+    form.reset();
+
+    form.action = "/add";
+
+    document.getElementById("submitBtn").innerText = "+ ADD";
+
+}
+
+</script>
+
+</body>
+
+</html>
+
+"""
+
+
+# ---------------- RUN WEBSITE ----------------
+
+if __name__ == "__main__":
+
+    init_file()
+
+    app.run(
+        host="127.0.0.1",
+        port=5000,
+        debug=True
     )
-
-    lbl_exp.config(
-        text=f"Total Expense: ₹{total_exp:.2f}"
-    )
-
-    lbl_bal.config(
-        text=f"Current Balance: ₹{balance:.2f}",
-        fg="#27ae60" if balance >= 0 else "#e74c3c"
-    )
-
-# ---------------- MAIN WINDOW ----------------
-
-root = tk.Tk()
-root.title("Finance Manager")
-root.geometry("900x700")
-root.configure(bg="#f0f2f5")
-
-# ---------------- FONT SETTINGS ----------------
-
-C_BOLD = ("Arial", 10, "bold")
-C_REG = ("Arial", 10)
-
-# ---------------- TRANSACTION DETAILS ----------------
-
-f1 = tk.LabelFrame(
-    root,
-    text=" Transaction Details ",
-    padx=15,
-    pady=15,
-    font=C_BOLD,
-    bg="white"
-)
-
-f1.pack(fill="x", padx=25, pady=10)
-
-
-# Amount
-
-tk.Label(
-    f1,
-    text="பணம்:",
-    bg="white",
-    font=C_REG
-).grid(row=0, column=0)
-
-entry_amount = tk.Entry(
-    f1,
-    width=15,
-    font=C_REG
-)
-
-entry_amount.grid(row=0, column=1, padx=5)
-
-
-# Category
-
-tk.Label(
-    f1,
-    text="வகை:",
-    bg="white",
-    font=C_REG
-).grid(row=0, column=2)
-
-combo_category = ttk.Combobox(
-    f1,
-    values=["வரவு ( + )", "செலவு ( - )"],
-    width=15,
-    font=C_REG,
-    state="readonly"
-)
-
-combo_category.grid(row=0, column=3, padx=5)
-combo_category.current(0)
-
-
-# Description
-
-tk.Label(
-    f1,
-    text="விளக்கம்:",
-    bg="white",
-    font=C_REG
-).grid(row=1, column=0, pady=10)
-
-entry_desc = tk.Entry(
-    f1,
-    width=40,
-    font=C_REG
-)
-
-entry_desc.grid(
-    row=1,
-    column=1,
-    columnspan=2,
-    padx=5
-)
-
-# ---------------- BUTTONS ----------------
-
-bf = tk.Frame(f1, bg="white")
-bf.grid(row=2, column=0, columnspan=4, pady=5)
-
-tk.Button(
-    bf,
-    text="ADD",
-    command=add_transaction,
-    bg="#3498db",
-    fg="white",
-    width=10,
-    font=C_BOLD
-).pack(side="left", padx=5)
-
-tk.Button(
-    bf,
-    text="UPDATE",
-    command=update_transaction,
-    bg="#f39c12",
-    fg="white",
-    width=10,
-    font=C_BOLD
-).pack(side="left", padx=5)
-
-
-tk.Button(
-    bf,
-    text="DELETE",
-    command=delete_transaction,
-    bg="#e74c3c",
-    fg="white",
-    width=10,
-    font=C_BOLD
-).pack(side="left", padx=5)
-
-
-tk.Button(
-    bf,
-    text="CLEAR",
-    command=clear_inputs,
-    bg="#7f8c8d",
-    fg="white",
-    width=10,
-    font=C_BOLD
-).pack(side="left", padx=5)
-
-
-# ---------------- TRANSACTION HISTORY ----------------
-
-f2 = tk.LabelFrame(
-    root,
-    text=" Transaction History ",
-    padx=10,
-    pady=10,
-    bg="white",
-    font=C_BOLD
-)
-
-f2.pack(fill="both", expand=True, padx=25, pady=10)
-
-
-style = ttk.Style()
-style.theme_use("clam")
-
-style.configure(
-    "Treeview",
-    font=C_REG,
-    rowheight=28
-)
-
-style.configure(
-    "Treeview.Heading",
-    font=C_BOLD,
-    background="#3498db",
-    foreground="white"
-)
-
-
-cols = ("தேதி", "வகை ", "விளக்கம் ", "பணம்")
-
-tree = ttk.Treeview(
-    f2,
-    columns=cols,
-    show="headings",
-    height=10
-)
-
-for c in cols:
-    tree.heading(c, text=c)
-    tree.column(c, width=180, anchor="center")
-
-tree.pack(fill="both", expand=True)
-
-tree.bind("<<TreeviewSelect>>", on_tree_select)
-
-
-# ---------------- FINANCIAL OVERVIEW ----------------
-
-f3 = tk.LabelFrame(
-    root,
-    text=" Financial Overview ",
-    padx=15,
-    pady=15,
-    bg="white",
-    font=C_BOLD
-)
-
-f3.pack(fill="x", padx=25, pady=15)
-
-
-lbl_inc = tk.Label(
-    f3,
-    text="மொத்த வருமானம்: ₹0.00",
-    fg="#27ae60",
-    bg="white",
-    font=C_BOLD
-)
-
-lbl_inc.pack(side="left", expand=True)
-
-
-lbl_exp = tk.Label(
-    f3,
-    text="மொத்த செலவு: ₹0.00",
-    fg="#e74c3c",
-    bg="white",
-    font=C_BOLD
-)
-
-lbl_exp.pack(side="left", expand=True)
-
-
-lbl_bal = tk.Label(
-    f3,
-    text="Balance: ₹0.00",
-    font=("Arial", 12, "bold"),
-    bg="white"
-)
-
-lbl_bal.pack(side="left", expand=True)
-
-
-# ---------------- RUN APPLICATION ----------------
-
-init_file()
-refresh_data()
-
-root.mainloop()
